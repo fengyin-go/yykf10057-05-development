@@ -29,7 +29,7 @@ class RuleService(BaseModuleService):
         rules = [r for r in rules if r is not None]
         dataset_rows = [
             row for row in store.rows("dataset")
-            if str(row.get("数据集编号", "")) == dataset_ref or str(row.get("id")) == dataset_ref
+            if self._dataset_matches(row, dataset_ref)
         ]
         for idx, row in enumerate(dataset_rows, start=1):
             row_issues = []
@@ -51,6 +51,23 @@ class RuleService(BaseModuleService):
                 "issues": row_issues,
             })
         return results
+
+    @staticmethod
+    def _dataset_matches(row: dict[str, Any], dataset_ref: str) -> bool:
+        """数据集引用可以是数字主键，也可以是登记编号 / 数据集名称 / 数据集编号。
+
+        批量来件（如 LAB-7401）通常以登记编号进入，不能只按数字 id 匹配，
+        否则已登记数据集会被当成空集、产生 0 行报告。
+        """
+        ref = str(dataset_ref or "").strip()
+        if not ref:
+            return False
+        if str(row.get("id", "")) == ref:
+            return True
+        for field in ("数据集编号", "登记编号", "数据集名称"):
+            if str(row.get(field, "") or "").strip() == ref:
+                return True
+        return False
 
     @staticmethod
     def _parse_threshold(raw: str) -> float:

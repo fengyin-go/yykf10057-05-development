@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.schemas import ActionResult
 from app.services import service_for
+from app.services.pipeline_runner import run_pipeline
 
 router = APIRouter(prefix="/api/pipeline", tags=["校验管道"])
 
@@ -22,102 +23,11 @@ def run_task(
     提交校验任务并执行完整管道：
     task(提交) → claim(租约) → rule(逐条执行) → report(报告) → anomaly(异常记录)
     失败任务记录后可在 /retry-task 重试。
+
+    编排逻辑抽在 ``app.services.pipeline_runner``，批量逐项回执复用同一入口。
     """
-    task_svc = service_for("task")
-    claim_svc = service_for("claim")
-    rule_svc = service_for("rule")
-    ruleset_svc = service_for("ruleset")
-    report_svc = service_for("report")
-    anomaly_svc = service_for("anomaly")
-    progress_svc = service_for("progress")
-    retry_svc = service_for("retry")
-
-    import time
-    ts = time.strftime("%Y-%m-%d %H:%M:%S")
-
-    # 1. task：提交校验任务
-    task_entry, missing = task_svc.create_entry({
-        "数据集编号": dataset_ref,
-        "规则集编号": str(ruleset_id),
-        "提交时间": ts,
-        "优先级": "normal",
-        "登记编号": f"TASK-{dataset_ref}-{int(time.time())}",
-        "负责人": node,
-        "生效版本": "1.0",
-    })
-    if missing:
-        return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
-
-    task_id = task_entry.get("id")
-    task_ref = str(task_id)
-    # 确认任务
-    task_svc.run_action(task_id, "提交任务")
-
-    # 阶段 1
-    progress_svc.update_pipeline_progress(task_ref, "task_submitted", 1, 5)
-
-    # 2. claim：分配执行租约
-    lease = claim_svc.acquire_lease(task_ref, node)
-    if not lease.get("ok"):
-        return ActionResult(ok=False, message=f"租约分配失败: {lease.get('message')}")
-
-    # 阶段 2
-    progress_svc.update_pipeline_progress(task_ref, "claim_acquired", 2, 5)
-
-    # 3. ruleset：获取规则集编排
-    rs_info = ruleset_svc.get_ruleset_pipeline(ruleset_id)
-    if not rs_info.get("found"):
-        return ActionResult(ok=False, message=f"规则集 {ruleset_id} 不存在")
-    rule_ids = [int(r.get("id", 0)) for r in rs_info.get("rules", []) if r.get("id")]
-    if not rule_ids:
-        return ActionResult(ok=False, message="规则集中无有效规则")
-
-    # 3. rule：逐条执行规则
-    rule_results = rule_svc.execute_rule_batch(rule_ids, dataset_ref)
-
-    # 阶段 3
-    progress_svc.update_pipeline_progress(task_ref, "rules_executing", 3, 5)
-
-    # 4. report：生成校验报告
-    report_result = report_svc.generate_pipeline_report(task_ref, rule_results)
-    report_ref = str(report_result.get("report", {}).get("id", ""))
-
-    # 阶段 4
-    progress_svc.update_pipeline_progress(task_ref, "report_generating", 4, 5)
-
-    # 5. anomaly：记录异常明细
-    anomaly_result = anomaly_svc.record_pipeline_anomalies(report_ref, rule_results)
-
-    # 如果有失败，检查是否需要重试
-    retry_hint = None
-    if report_result.get("failed", 0) > 0:
-        retry_info = retry_svc.assess_retry_viability(task_ref)
-        retry_hint = {
-            "should_retry": not retry_info.get("exceeded"),
-            "retry_count": retry_info.get("retry_count"),
-            "max_retry": retry_info.get("max_retry"),
-        }
-
-    # 阶段 5
-    progress_svc.update_pipeline_progress(
-        task_ref,
-        "completed" if report_result.get("failed", 0) == 0 else "failed",
-        5, 5,
-    )
-
-    task_svc.mark_executed(task_id)
-
-    return ActionResult(
-        ok=True,
-        message=f"管道执行完成: {report_result.get('passed')}/{report_result.get('passed', 0) + report_result.get('failed', 0)} 通过",
-        entry={
-            "task_id": task_id,
-            "report": report_result,
-            "anomalies": anomaly_result.get("count", 0),
-            "retry_hint": retry_hint,
-            "lease": lease,
-        },
-    )
+    result = run_pipeline(dataset_ref, ruleset_id, node)
+    return ActionResult(ok=result["ok"], message=result["message"], entry=result.get("entry"))
 
 
 @router.get("/task-status")

@@ -49,3 +49,12 @@ SERVICES: dict[str, BaseModuleService] = {
 
 def service_for(module: str) -> BaseModuleService | None:
     return SERVICES.get(module)
+
+
+# 批量逐项回执服务依赖 batch_flow，而 batch_flow 顶部需要本包的 service_for，
+# 因此放在注册表与 service_for 定义完成之后再导入登记，避免循环导入。
+from app.services.batch_receipt_service import BatchReceiptModuleService  # noqa: E402
+
+_batch_receipt_service = BatchReceiptModuleService()
+SERVICES["batch_receipt"] = _batch_receipt_service
+SERVICES["batch-receipt"] = _batch_receipt_service

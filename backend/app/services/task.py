@@ -13,7 +13,7 @@ class TaskService(BaseModuleService):
     ENTITY = "校验任务"
     OPERATION_TERM = "提交任务"
     ACTION_HOLD = None
-    LIST_FIELDS = ["数据集编号", "规则集编号", "提交时间", "优先级", "登记编号", "负责人", "生效版本", "附注"]
+    LIST_FIELDS = ["数据集编号", "规则集编号", "提交时间", "优先级", "登记编号", "负责人", "生效版本", "附注", "批次编号", "批次回执号"]
     REQUIRED_FIELDS = ["数据集编号", "规则集编号", "提交时间"]
     STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]
     ACTION_RULES = {"提交任务": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}
@@ -64,3 +64,27 @@ class TaskService(BaseModuleService):
                     row["附注"] = f"管道已执行"
                     return {"ok": True, "task": row}
         return {"ok": False, "message": "标记失败"}
+
+    def link_batch(
+        self,
+        task_id: int,
+        batch_no: str,
+        receipt_no: str | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """把管道实际生成的任务回链到批次编号与逐项回执号。
+
+        批次回执是任务与批次之间的权威关联；该方法只补链接字段，
+        不改变任务状态，也不重跑管道。
+        """
+        with store.edit(self.MODULE):
+            rows = store.rows(self.MODULE)
+            for row in rows:
+                if row.get("id") == task_id:
+                    row["批次编号"] = batch_no
+                    if receipt_no:
+                        row["批次回执号"] = receipt_no
+                    if extra:
+                        row.update(extra)
+                    return {"ok": True, "task": row}
+        return {"ok": False, "message": f"任务 {task_id} 不存在"}
